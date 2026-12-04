@@ -2,7 +2,7 @@
 
 	<Import Project="../../common.props" />
 	<PropertyGroup>
-		<Version>4.2.0</Version>
+		<Version>4.3.0</Version>
 		<Description>File logging provider for Microsoft.Extensions.Logging that organizes logs by level and date.</Description>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageIcon>icon.png</PackageIcon>

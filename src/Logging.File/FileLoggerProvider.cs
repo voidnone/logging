@@ -4,6 +4,13 @@ using VoidNone.Logging.Core;
 namespace VoidNone.Logging.File;
 
 [ProviderAlias("File")]
-public class FileLoggerProvider(FileLogWriter loggerWriter) : LoggerProvider<FileLogWriter>(loggerWriter)
+public class FileLoggerProvider : LoggerProvider<FileLogWriter>
 {
+    public FileLoggerProvider(FileLogWriter loggerWriter) : this(loggerWriter, ownsWriter: true)
+    {
+    }
+
+    internal FileLoggerProvider(FileLogWriter loggerWriter, bool ownsWriter) : base(loggerWriter, ownsWriter)
+    {
+    }
 }

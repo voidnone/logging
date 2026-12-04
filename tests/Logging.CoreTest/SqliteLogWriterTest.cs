@@ -55,6 +55,31 @@ public class SqliteLogWriterTest
     }
 
     [TestMethod]
+    public void WriteLog_ShouldInitializeAnExistingEmptyDatabase()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "empty.db");
+
+        try
+        {
+            System.IO.File.WriteAllBytes(path, []);
+            using (var writer = new SqliteLogWriter(Options.Create(new SqliteLoggerOptions { Path = path })))
+            {
+                writer.WriteLog(CreateLog("first", DateTimeOffset.UtcNow));
+            }
+
+            using var connection = OpenDatabase(path);
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Message FROM Logs INDEXED BY IX_Logs_CreationTime;";
+            Assert.AreEqual("first", command.ExecuteScalar());
+        }
+        finally
+        {
+            DeleteDatabaseDirectory(directory, path);
+        }
+    }
+
+    [TestMethod]
     public void WriteLog_ShouldDeleteExpiredRowsAndKeepRecentRows()
     {
         var directory = Directory.CreateTempSubdirectory();
@@ -87,6 +112,68 @@ public class SqliteLogWriterTest
         finally
         {
             DeleteDatabaseDirectory(directory, path);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void WriteLog_ShouldFlushBacklogInOrderAndRollBackOnlyTheFailedBatch(bool failBatch)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "logs.db");
+        using var started = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+
+        try
+        {
+            using var writer = new SqliteLogWriter(Options.Create(new SqliteLoggerOptions { Path = path }));
+            try
+            {
+                writer.WriteLog(new Log(LogLevel.Information, "test.category", default, "first", new BlockingException(started, resume)));
+                Assert.IsTrue(started.Wait(TimeSpan.FromSeconds(10)));
+                for (var i = 0; i < 65; i++)
+                {
+                    var exception = failBatch && i == 63 ? new FormattingException() : null;
+                    writer.WriteLog(new Log(LogLevel.Information, "test.category", default, $"log-{i}", exception));
+                }
+            }
+            finally
+            {
+                resume.Set();
+            }
+
+            if (failBatch) Assert.ThrowsExactly<InvalidOperationException>(writer.Dispose);
+            else writer.Dispose();
+
+            using var connection = OpenDatabase(path);
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Message FROM Logs ORDER BY Id;";
+            using var reader = command.ExecuteReader();
+            var messages = new List<string>();
+            while (reader.Read()) messages.Add(reader.GetString(0));
+
+            var expected = failBatch ? ["first", "log-64"] : new[] { "first" }.Concat(Enumerable.Range(0, 65).Select(i => $"log-{i}")).ToArray();
+            CollectionAssert.AreEqual(expected, messages);
+        }
+        finally
+        {
+            DeleteDatabaseDirectory(directory, path);
+        }
+    }
+
+    private sealed class FormattingException : Exception
+    {
+        public override string ToString() => throw new InvalidOperationException("Cannot format log exception.");
+    }
+
+    private sealed class BlockingException(ManualResetEventSlim started, ManualResetEventSlim resume) : Exception
+    {
+        public override string ToString()
+        {
+            started.Set();
+            if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return nameof(BlockingException);
         }
     }
 

@@ -12,7 +12,8 @@ public static class FileLoggerFactoryExtensions
         builder.Services.AddOptions<FileLoggerOptions>();
         if (options != default) builder.Services.Configure(options);
         builder.Services.TryAddSingleton<FileLogWriter>();
-        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, FileLoggerProvider>());
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, FileLoggerProvider>(
+            services => new FileLoggerProvider(services.GetRequiredService<FileLogWriter>(), ownsWriter: false)));
         return builder;
     }
 }

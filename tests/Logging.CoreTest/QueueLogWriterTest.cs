@@ -12,9 +12,9 @@ public class QueueLogWriterTest
     {
         public ConcurrentQueue<Log> Logs { get; } = new();
 
-        protected override Task WriteLogAsync(Log log)
+        protected override Task WriteAsync(ReadOnlyMemory<Log> logs)
         {
-            Logs.Enqueue(log);
+            foreach (var log in logs.Span) Logs.Enqueue(log);
             return Task.CompletedTask;
         }
     }
@@ -108,8 +108,41 @@ public class QueueLogWriterTest
         Assert.AreEqual("test message", secondLogWriter.Logs.Single().Message);
     }
 
+    private sealed class DisposableLogWriter : ILogWriter, IDisposable
+    {
+        public int DisposeCount { get; private set; }
+        public void WriteLog(Log log) { }
+
+        public void Dispose()
+        {
+            if (++DisposeCount != 1) throw new InvalidOperationException("Writer was disposed twice.");
+        }
+    }
+
+    [TestMethod]
+    public void AddImplementation_ShouldLeaveWriterDisposalToContainer()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging(builder => builder.AddImplementation<DisposableLogWriter>().AddImplementation<DisposableLogWriter>());
+
+        DisposableLogWriter writer;
+        using (var container = services.BuildServiceProvider())
+        {
+            writer = container.GetRequiredService<DisposableLogWriter>();
+            var provider = container.GetServices<ILoggerProvider>().Single();
+            provider.Dispose();
+            Assert.AreEqual(0, writer.DisposeCount);
+        }
+
+        Assert.AreEqual(1, writer.DisposeCount);
+    }
+
     private class BlockingQueueLogWriter : QueueLogWriter
     {
+        public BlockingQueueLogWriter() { }
+
+        public BlockingQueueLogWriter(int capacity) : base(capacity) { }
+
         private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource allowWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -122,12 +155,80 @@ public class QueueLogWriterTest
             allowWrite.TrySetResult();
         }
 
-        protected override async Task WriteLogAsync(Log log)
+        protected override async Task WriteAsync(ReadOnlyMemory<Log> logs)
         {
             started.TrySetResult();
             await allowWrite.Task;
-            Logs.Enqueue(log);
+            foreach (var log in logs.Span) Logs.Enqueue(log);
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WriteLog_WhenFull_ShouldWaitForSpaceOrQueueClosure(bool disposeWhileWaiting)
+    {
+        using var writer = new BlockingQueueLogWriter(2);
+        var producerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        Task? disposeTask = null;
+        Task pendingWrite;
+        try
+        {
+            writer.WriteLog(CreateLog("capacity", "in flight", 0));
+            await writer.Started.WaitAsync(timeout);
+            writer.WriteLog(CreateLog("capacity", "queued first", 1));
+            writer.WriteLog(CreateLog("capacity", "queued second", 2));
+
+            pendingWrite = Task.Run(() =>
+            {
+                producerStarted.SetResult();
+                writer.WriteLog(CreateLog("capacity", "waiting", 3));
+            });
+            await producerStarted.Task.WaitAsync(timeout);
+            await Assert.ThrowsExactlyAsync<TimeoutException>(() => pendingWrite.WaitAsync(TimeSpan.FromMilliseconds(50)));
+
+            if (disposeWhileWaiting)
+            {
+                disposeTask = Task.Run(writer.Dispose);
+                await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => pendingWrite.WaitAsync(timeout));
+            }
+        }
+        finally
+        {
+            writer.ReleaseWrites();
+        }
+
+        if (disposeTask is not null)
+        {
+            await disposeTask.WaitAsync(timeout);
+        }
+        else
+        {
+            await pendingWrite.WaitAsync(timeout);
+            writer.Dispose();
+        }
+
+        int[] expected = disposeWhileWaiting ? [0, 1, 2] : [0, 1, 2, 3];
+        CollectionAssert.AreEqual(expected, writer.Logs.Select(log => log.EventId.Id).ToArray());
+    }
+
+    private sealed class FailingMaintenanceWriter : CustomQueueLogWriter
+    {
+        public IOException Error { get; } = new("Cleanup failed.");
+        protected override Action? OnQueueLogWriting => () => throw Error;
+    }
+
+    [TestMethod]
+    public async Task MaintenanceFailure_ShouldAllowWritesAndReportOnDispose()
+    {
+        using var writer = new FailingMaintenanceWriter();
+        writer.WriteLog(CreateLog("maintenance", "first", 1));
+        await WaitUntilAsync(() => writer.Logs.Count == 1);
+        writer.WriteLog(CreateLog("maintenance", "second", 2));
+
+        Assert.AreSame(writer.Error, Assert.ThrowsExactly<IOException>(writer.Dispose));
+        CollectionAssert.AreEqual(new[] { 1, 2 }, writer.Logs.Select(log => log.EventId.Id).ToArray());
     }
 
     [TestMethod]
@@ -173,6 +274,67 @@ public class QueueLogWriterTest
 
             Assert.HasCount(100, queueLogWriter.Logs);
         }
+    }
+
+    private sealed class BatchQueueLogWriter : QueueLogWriter
+    {
+        private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public List<Log[]> Batches { get; } = [];
+        public Task Started => started.Task;
+        public void Release() => release.TrySetResult();
+
+        protected override int MaxBatchSize => 3;
+        protected override async Task WriteAsync(ReadOnlyMemory<Log> logs)
+        {
+            started.TrySetResult();
+            await release.Task;
+            Batches.Add(logs.ToArray());
+        }
+    }
+
+    [TestMethod]
+    public async Task WriteLog_ShouldBatchAvailableLogsInOrderWithoutWaitingForFullBatch()
+    {
+        using var writer = new BatchQueueLogWriter();
+        try
+        {
+            writer.WriteLog(CreateLog("batch", "first", 0));
+            await writer.Started.WaitAsync(TimeSpan.FromSeconds(5));
+
+            for (var i = 1; i <= 7; i++)
+            {
+                writer.WriteLog(CreateLog("batch", "queued", i));
+            }
+        }
+        finally
+        {
+            writer.Release();
+        }
+
+        writer.Dispose();
+
+        CollectionAssert.AreEqual(new[] { 1, 3, 3, 1 }, writer.Batches.Select(batch => batch.Length).ToArray());
+        CollectionAssert.AreEqual(Enumerable.Range(0, 8).ToArray(), writer.Batches.SelectMany(batch => batch).Select(log => log.EventId.Id).ToArray());
+    }
+
+    private sealed class FailingQueueLogWriter : QueueLogWriter
+    {
+        public InvalidOperationException Failure { get; } = new("Write failed.");
+
+        protected override Task WriteAsync(ReadOnlyMemory<Log> logs) => throw Failure;
+    }
+
+    [TestMethod]
+    public void DisposeAndSubsequentWrites_ShouldReportOriginalWriteFailure()
+    {
+        var writer = new FailingQueueLogWriter();
+        writer.WriteLog(CreateLog("failure", "message", 0));
+
+        Assert.AreSame(writer.Failure, Assert.ThrowsExactly<InvalidOperationException>(writer.Dispose));
+        Assert.AreSame(writer.Failure, Assert.ThrowsExactly<InvalidOperationException>(() =>
+            writer.WriteLog(CreateLog("failure", "message", 1))));
     }
 
     private static Log CreateLog(string name, string message, int eventId, Exception? exception = null)

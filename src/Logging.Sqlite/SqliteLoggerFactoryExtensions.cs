@@ -12,7 +12,8 @@ public static class SqliteLoggerFactoryExtensions
         builder.Services.AddOptions<SqliteLoggerOptions>();
         if (options != null) builder.Services.Configure(options);
         builder.Services.TryAddSingleton<SqliteLogWriter>();
-        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, SqliteLoggerProvider>());
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, SqliteLoggerProvider>(
+            services => new SqliteLoggerProvider(services.GetRequiredService<SqliteLogWriter>(), ownsWriter: false)));
         return builder;
     }
 }
