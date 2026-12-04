@@ -1,13 +1,11 @@
-using System.Collections.Concurrent;
-
 namespace VoidNone.Logging.Core;
 
 public abstract class QueueLogWriter : ILogWriter, IDisposable
 {
     private readonly object syncRoot = new();
-    private readonly ConcurrentQueue<Log> queue = new();
-    private long writing = 0;
-    private Exception? exception;
+    private readonly Queue<Log> queue = new();
+    private bool writing;
+    private volatile Exception? exception;
     private bool disposed;
     private Task processingTask = Task.CompletedTask;
 
@@ -26,8 +24,9 @@ public abstract class QueueLogWriter : ILogWriter, IDisposable
             if (exception != null) throw exception;
 
             queue.Enqueue(log);
-            if (Interlocked.Read(ref writing) == 1) return;
+            if (writing) return;
 
+            writing = true;
             processingTask = Task.Run(WriteQueueLogAsync);
         }
     }
@@ -41,11 +40,6 @@ public abstract class QueueLogWriter : ILogWriter, IDisposable
             if (disposed) return;
             disposed = true;
 
-            if (Interlocked.Read(ref writing) == 0 && !queue.IsEmpty && this.processingTask.IsCompleted)
-            {
-                this.processingTask = Task.Run(WriteQueueLogAsync);
-            }
-
             processingTask = this.processingTask;
         }
 
@@ -57,45 +51,38 @@ public abstract class QueueLogWriter : ILogWriter, IDisposable
 
     private async Task WriteQueueLogAsync()
     {
-        if (Interlocked.Exchange(ref writing, 1) != 0) return;
-
         try
         {
-            if (OnQueueLogWriting != null)
-            {
-                try
-                {
-                    OnQueueLogWriting();
-                }
-                catch (Exception ex)
-                {
-                    exception = ex;
-                    return;
-                }
-            }
-
-            while (queue.TryDequeue(out var log))
-            {
-                try
-                {
-                    await WriteLogAsync(log);
-                }
-                catch (Exception ex)
-                {
-                    exception = ex;
-                }
-            }
+            OnQueueLogWriting?.Invoke();
         }
-        finally
+        catch (Exception ex)
         {
-            Interlocked.Exchange(ref writing, 0);
+            exception = ex;
+            lock (syncRoot) writing = false;
+            return;
+        }
 
+        while (true)
+        {
+            Log log;
             lock (syncRoot)
             {
-                if (!disposed && !queue.IsEmpty)
+                if (queue.Count == 0)
                 {
-                    processingTask = Task.Run(WriteQueueLogAsync);
+                    writing = false;
+                    return;
                 }
+
+                log = queue.Dequeue();
+            }
+
+            try
+            {
+                await WriteLogAsync(log);
+            }
+            catch (Exception ex)
+            {
+                exception = ex;
             }
         }
     }

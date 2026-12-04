@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="../../common.props" />
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Description>SQLite logging provider for Microsoft.Extensions.Logging.</Description>
+    <PackageIcon>icon.png</PackageIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../icon.png" Pack="true" PackagePath="/" Visible="false" />
+    <ProjectReference Include="../Logging.Core/Logging.Core.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="11.0.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,17 +1,14 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../../common.props" />
 
-  <PropertyGroup>
-    <TargetFrameworks>net8.0;</TargetFrameworks>
-  </PropertyGroup>
-
   <ItemGroup>
-    <PackageReference Include="MSTest" Version="4.0.1" />
+    <PackageReference Include="MSTest" Version="4.5.3" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/Logging.Core/Logging.Core.csproj" />
     <ProjectReference Include="../../src/Logging.File/Logging.File.csproj" />
+    <ProjectReference Include="../../src/Logging.Sqlite/Logging.Sqlite.csproj" />
   </ItemGroup>
 
   <ItemGroup>

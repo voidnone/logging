@@ -3,6 +3,7 @@
 	<Import Project="../../common.props" />
 	<PropertyGroup>
 		<Version>4.2.0</Version>
+		<Description>File logging provider for Microsoft.Extensions.Logging that organizes logs by level and date.</Description>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageIcon>icon.png</PackageIcon>
 	</PropertyGroup>
@@ -17,7 +18,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-	  <PackageReference Include="Microsoft.Extensions.Options" Version="8.0.2" />
+	  <PackageReference Include="Microsoft.Extensions.Options" Version="11.0.0" />
 	</ItemGroup>
 
 </Project>

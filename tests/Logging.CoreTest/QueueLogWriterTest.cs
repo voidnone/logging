@@ -163,14 +163,16 @@ public class QueueLogWriterTest
     }
 
     [TestMethod]
-    public void Dispose_ImmediatelyAfterWrite_ShouldFlushQueuedLogs()
+    public void Dispose_ImmediatelyAfterWrites_ShouldFlushQueuedLogs()
     {
-        var queueLogWriter = new CustomQueueLogWriter();
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            var queueLogWriter = new CustomQueueLogWriter();
+            Parallel.For(0, 100, index => queueLogWriter.WriteLog(CreateLog("flush", "message", index)));
+            queueLogWriter.Dispose();
 
-        queueLogWriter.WriteLog(CreateLog("flush", "message", 1));
-        queueLogWriter.Dispose();
-
-        Assert.HasCount(1, queueLogWriter.Logs);
+            Assert.HasCount(100, queueLogWriter.Logs);
+        }
     }
 
     private static Log CreateLog(string name, string message, int eventId, Exception? exception = null)
